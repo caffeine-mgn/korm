@@ -125,6 +125,17 @@ class EntityDescription(
          * когда `@ColumnType` не задан.
          */
         val kind: SerialKind,
+        /**
+         * Поле допускает `null` — по метаинформации `kotlinx.serialization`.
+         *
+         * `SerialDescriptor.getElementDescriptor(i).isNullable` — единственный
+         * переносимый источник этого факта: рефлексии в native нет. Значение
+         * нужно генератору схемы: nullable-колонка не получает `NOT NULL`, а
+         * `null` разрешено класть в `INSERT`/`UPDATE`.
+         *
+         * У `@Id` всегда `false`: первичный ключ не бывает пустым.
+         */
+        val isNullable: Boolean,
     ) {
         /** Итоговое имя в БД с учётом префикса вложенного объекта. */
         val fullColumnName: String
@@ -253,6 +264,10 @@ class EntityDescription(
                     embedded = if (embedded) of(el, engine, null, prefix) else null,
                     kind = el.kind,
                     objectPath = if (objectPath == null) elName else "$objectPath.$elName",
+                    // `isNullable` — из дескриптора ТИПА элемента, а не из
+                    // дескриптора класса: `String?` даёт true, `String` false.
+                    // `@Id` не бывает nullable: ключ обязан быть заполнен.
+                    isNullable = el.isNullable && !anns.any { it is Id },
                 )
             }
         }

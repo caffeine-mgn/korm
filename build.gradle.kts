@@ -59,6 +59,11 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.kotlinx.serialization.json)
         }
+        // Живая проверка на настоящем движке. Только JVM: нативной SQLite
+        // под остальные таргеты в этой сборке нет.
+        jvmTest.dependencies {
+            implementation("pw.binom.db:ksqlite-jvm:0.1.7")
+        }
     }
 }
 
