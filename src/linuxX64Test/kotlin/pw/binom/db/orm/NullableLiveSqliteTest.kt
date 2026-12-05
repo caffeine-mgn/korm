@@ -1,6 +1,7 @@
 package pw.binom.db.orm
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import pw.binom.db.ColumnType
 import pw.binom.db.Connection
@@ -34,19 +35,18 @@ import kotlin.test.assertNull
  * `SELECT` обратно → `null`. Именно она была сломана: без `isNullable`
  * генератор ставил `NOT NULL`, и SQLite отвергал вставку.
  *
- * ## Почему SQLite, а не фейк
+ * ## ⚠️ Почему `linuxX64Test`, а не `jvmTest`
  *
- * Фейковое соединение схемы не имеет и принимает любой SQL — на нём дефект
- * `NOT NULL` не воспроизводится вообще. Нужен движок, который реально
- * применяет ограничения.
+ * В `ksqlite-jvm` нативная библиотека лежит только под `linux_x64`,
+ * `linux_arm64` и `mingw_x64` — macOS-сборки нет (проверено 05.12.2026 по
+ * содержимому артефакта `0.1.8`). Релизный workflow гоняет тесты на
+ * macOS-раннере, поэтому JVM-тест с настоящей SQLite там падает на загрузке
+ * `.so`, а не на логике: первый прогон `korm 0.1.1` упал именно так.
  *
- * ## Почему без `ksqlite-pool`
- *
- * Артефакт `pw.binom.db:ksqlite-pool` в Maven Central не публикуется (проверено
- * 05.12.2026: `404` на `maven-metadata.xml`), а `SQLitePool` живёт именно там.
- * Поэтому адаптер [Connection] написан здесь вручную поверх публичного
- * драйвера [SQLiteConnection]. Для проверки схемы этого достаточно: пул даёт
- * владение и ретрай на `SQLITE_BUSY`, а не семантику SQL.
+ * Поэтому живая проверка живёт в нативном Linux-таргете: на Linux-хосте
+ * (и в локальном прогоне, и в отдельной CI-джобе) она работает, а на macOS
+ * не запускается вовсе. Текст `CREATE TABLE` при этом проверяется на всех
+ * платформах в `commonTest`.
  */
 class NullableLiveSqliteTest {
 
@@ -91,7 +91,7 @@ class NullableLiveSqliteTest {
     }
 
     @Test
-    fun `nullable-колонка создаётся и принимает null`() = runBlocking {
+    fun `nullable-колонка создаётся и принимает null`() = runTest {
         val orm = openOrm()
         orm.createSchema(Note.serializer())
 
@@ -107,7 +107,7 @@ class NullableLiveSqliteTest {
     }
 
     @Test
-    fun `nullable-колонка принимает и значение, и null`() = runBlocking {
+    fun `nullable-колонка принимает и значение и null`() = runTest {
         val orm = openOrm()
         orm.createSchema(Note.serializer())
 
@@ -127,7 +127,7 @@ class NullableLiveSqliteTest {
     }
 
     @Test
-    fun `схема - обязательная колонка NOT NULL, nullable без него`() = runBlocking {
+    fun `схема - обязательная колонка NOT NULL а nullable без него`() = runTest {
         // Обратная сторона правки: нельзя «починить» nullable, разрешив null
         // везде. Схему читаем тем же способом, каким её видит SQLite.
         val orm = openOrm()

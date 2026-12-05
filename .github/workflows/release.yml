@@ -114,6 +114,17 @@ jobs:
       #
       # JS-таргет при этом собирается и публикуется — просто его тесты не
       # являются гейтом релиза.
+      # ⚠️ Живой тест на настоящей SQLite (`NullableLiveSqliteTest`) живёт в
+      # `linuxX64Test`, а не в `jvmTest`, и вот почему.
+      #
+      # В `ksqlite-jvm` нативная библиотека лежит только под linux_x64,
+      # linux_arm64 и mingw_x64 — macOS-сборки в артефакте НЕТ (проверено
+      # 05.12.2026 по содержимому 0.1.8). Прогон `jvmTest` на macOS-раннере
+      # падал не на логике, а на загрузке .so: первый релиз 0.1.1 упал
+      # именно так (IllegalStateException при SQLiteConnection.memory()).
+      #
+      # Поэтому на macOS гоняется то, что не требует нативной SQLite:
+      # JVM-тесты (текст SQL, кодеки) и macosArm64-тесты commonTest.
       - name: Run host tests (JVM + macOS native)
         run: |
           ./gradlew --no-daemon --stacktrace jvmTest macosArm64Test || {

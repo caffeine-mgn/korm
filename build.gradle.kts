@@ -59,10 +59,12 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.kotlinx.serialization.json)
         }
-        // Живая проверка на настоящем движке. Только JVM: нативной SQLite
-        // под остальные таргеты в этой сборке нет.
-        jvmTest.dependencies {
-            implementation("pw.binom.db:ksqlite-jvm:0.1.7")
+        // Живая проверка на настоящем движке. Только linuxX64: в
+        // ksqlite-jvm нативная библиотека есть лишь под linux_x64,
+        // linux_arm64 и mingw_x64 — macOS-сборки нет, и jvmTest на
+        // macOS-раннере падает на загрузке .so (проверено прогоном 0.1.1).
+        linuxX64Test.dependencies {
+            implementation("pw.binom.db:ksqlite:0.1.8")
         }
     }
 }
