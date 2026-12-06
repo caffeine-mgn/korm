@@ -81,18 +81,73 @@ class Orm private constructor(
      *
      * Идемпотентно (`IF NOT EXISTS`): миграций в ORM нет, и повторный вызов
      * при старте приложения — норма.
+     *
+     * 🔴 Индексы создаются ТОЛЬКО если все их колонки реально есть в таблице.
+     *
+     * Зачем: `CREATE TABLE IF NOT EXISTS` на существующей таблице ничего не
+     * делает, поэтому колонка, добавленная позже через `ALTER TABLE`, может
+     * отсутствовать на старых базах. Тогда `CREATE INDEX` по ней падает с
+     * `no such column` — и приложение не стартует вовсе.
+     *
+     * Цена проверки — один запрос на таблицу за старт. Это дешевле, чем
+     * падение на живой базе.
+     *
+     * ⚠️ Индекс по отсутствующей колонке пропускается молча. Если колонку
+     * добавляют миграцией, индекс надо создать руками после неё — либо
+     * пересоздать схему. Молчание здесь честнее падения: старт важнее индекса.
      */
     suspend fun createSchema(vararg serializers: KSerializer<*>) {
         withConn { conn ->
             for (s in serializers) {
                 val e = description(s)
                 conn.executeUpdate(sql.createTable(e))
+
+                val present = existingColumns(conn, e.tableName)
                 for (ix in e.indexes) {
+                    // Таблицы может не быть в списке (не увидели по какой-то
+                    // причине) — тогда индексы не создаём, таблица только что
+                    // создана и колонки точно есть. Проверяем по факту.
+                    val missing = ix.columns.filter { it !in present }
+                    if (missing.isNotEmpty()) continue
                     conn.executeUpdate(sql.createIndex(e, ix))
                 }
             }
         }
     }
+
+    /**
+     * Колонки существующей таблицы. Пустое множество, если таблицы нет.
+     *
+     * `PRAGMA table_info` в SQLite, `information_schema` в Postgres. Имена
+     * нормализуются в нижний регистр: в Postgres они и так нижние, в SQLite
+     * регистр сохраняется как объявлен.
+     */
+    private suspend fun existingColumns(conn: Connection, table: String): Set<String> {
+        val query = when (conn.dbInfo.engine) {
+            DatabaseEngine.SQLITE -> "PRAGMA table_info(${identFree(table)})"
+            DatabaseEngine.POSTGRESQL ->
+                "SELECT column_name FROM information_schema.columns " +
+                    "WHERE table_name = '${table.replace("'", "''")}'"
+        }
+        val rs = conn.query(query)
+        val out = LinkedHashSet<String>()
+        try {
+            while (rs.next()) {
+                // PRAGMA отдаёт колонку `name`, information_schema — `column_name`.
+                val name = when (conn.dbInfo.engine) {
+                    DatabaseEngine.SQLITE -> rs.getString("name")
+                    DatabaseEngine.POSTGRESQL -> rs.getString("column_name")
+                }
+                if (name != null) out += name.lowercase()
+            }
+        } finally {
+            rs.close()
+        }
+        return out
+    }
+
+    /** Имя таблицы для PRAGMA: без кавычек, они там не нужны и ломают запрос. */
+    private fun identFree(table: String): String = table.replace("\"", "").replace("`", "")
 
     // ------------------------------------------------------------- чтение
 
