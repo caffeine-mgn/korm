@@ -124,3 +124,35 @@ pluginManager.withPlugin("signing") {
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
 }
+
+/*
+ * noalloc: проверка отсутствия аллокаций на этапе компиляции.
+ *
+ * Плагин компилятора K2, привязан к версии Kotlin (FIR-API нестабилен).
+ * При расхождении он МОЛЧА не работает: exit 0, ноль диагностик, сборка зелёная.
+ * Поэтому проверять надо пробником (см. ниже), а не фактом подключения.
+ *
+ * Путь передаётся свойством, чтобы обычная сборка не зависела от локального файла:
+ *   ./gradlew build -PnoallocPluginJar=/path/to/noalloc-plugin.jar
+ *
+ * Артефакт под нужную версию Kotlin: pw.binom.noalloc:noalloc-plugin:<версия>
+ * (суффикс -kotlin<X.Y.Z> для версий старше самой свежей).
+ */
+val noallocPluginJar: String? = (findProperty("noallocPluginJar") as String?)?.takeIf { it.isNotBlank() }
+
+if (noallocPluginJar != null) {
+    // Аннотацию НЕ подключаем зависимостью: noalloc-api — JVM-only артефакт,
+    // а korm мультиплатформенный, и KMP падает на резолве для ios/linux/js.
+    // Пометка суффиксом имени (`...NoAlloc`) работает без всякого артефакта —
+    // это штатный третий способ плагина.
+    // Плагин нужен КОМПИЛЯТОРУ, а не рантайму: -Xplugin передаётся только
+    // задачам компиляции Kotlin.
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().configureEach {
+        compilerOptions.freeCompilerArgs.addAll(
+            "-Xplugin=$noallocPluginJar",
+        )
+    }
+    logger.lifecycle("[noalloc] проверка аллокаций включена: $noallocPluginJar")
+} else {
+    logger.lifecycle("[noalloc] плагин не задан, проверка аллокаций выключена")
+}

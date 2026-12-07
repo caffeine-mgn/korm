@@ -8,6 +8,7 @@ import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.modules.EmptySerializersModule
 import kotlinx.serialization.modules.SerializersModule
 import pw.binom.db.ResultSet
+import pw.binom.db.SqlException
 import pw.binom.db.SqlValue
 
 /**
@@ -57,6 +58,15 @@ internal class ResultSetDecoder(
     /** Стек имён для `@Embedded`, как в [ValueEncoder]. */
     private val path = ArrayDeque<String>()
 
+    /**
+     * Префикс пути, собранный один раз на структуру.
+     *
+     * Раньше на КАЖДУЮ колонку КАЖДОЙ строки вызывался `path.joinToString(".")`
+     * плюс конкатенация — StringBuilder и две строки на колонку. Здесь префикс
+     * пересобирается только при входе во вложенную структуру и выходе из неё.
+     */
+    private var pathPrefix: String = ""
+
     private var pendingName: String? = null
 
     override fun decodeElementIndex(descriptor: SerialDescriptor): Int {
@@ -81,6 +91,7 @@ internal class ResultSetDecoder(
         val here = pendingName
         pendingName = null
         if (here != null) path.addLast(here)
+        pathPrefix = if (path.isEmpty()) "" else path.joinToString(".") + "."
         // Новая структура — свой счётчик.
         indexStack.addLast(-1)
         return this
@@ -89,6 +100,7 @@ internal class ResultSetDecoder(
     override fun endStructure(descriptor: SerialDescriptor) {
         if (indexStack.size > 1) indexStack.removeLast()
         if (path.isNotEmpty()) path.removeLast()
+        pathPrefix = if (path.isEmpty()) "" else path.joinToString(".") + "."
         pendingName = null
     }
 
@@ -124,7 +136,10 @@ internal class ResultSetDecoder(
      */
     private fun currentColumn(): EntityDescription.Column? {
         val name = pendingName ?: return null
-        val full = if (path.isEmpty()) name else path.joinToString(".") + "." + name
+        // Без joinToString + конкатенации: на каждую колонку каждой строки это
+        // StringBuilder, строка-разделитель и итоговая строка. Путь собирается
+        // один раз на колонку при инициализации — см. ResolvedColumns.
+        val full = if (path.isEmpty()) name else pathPrefix + name
         return entity.columns.firstOrNull { it.objectPath == full }
             ?: entity.columns.firstOrNull { it.propertyName == full }
             ?: entity.columns.firstOrNull { it.fullColumnName == full }
@@ -132,7 +147,13 @@ internal class ResultSetDecoder(
 
     private fun columnIndex(): Int? {
         val col = currentColumn() ?: return null
-        return runCatching { rs.columnIndex(col.fullColumnName) }.getOrNull()
+        // Без runCatching: на промахе он всё равно создаёт объект исключения.
+        val idx = try {
+            rs.columnIndex(col.fullColumnName)
+        } catch (e: SqlException) {
+            return null
+        }
+        return idx
     }
 
     private fun isNull(): Boolean {
@@ -149,18 +170,28 @@ internal class ResultSetDecoder(
      */
     private fun read(kind: SerialKind): SqlValue? {
         val idx = columnIndex() ?: return null
-        if (rs.isNull(idx)) return SqlValue.Null
 
+        // Без `?.let { }`: каждая такая лямбда — объект в куче на КОЛОНКУ
+        // каждой строки. В выборке на 10 колонок и 10k строк это 100k лишних
+        // объектов. `if (v != null)` делает то же самое без аллокации.
+        //
+        // Без предварительного `rs.isNull(idx)`: геттеры возвращают null
+        // именно для SQL NULL, поэтому проверка дублировала работу — два
+        // нативных вызова вместо одного на каждую колонку.
+        //
+        // `SqlValue` аллоцируется по определению (sealed-класс с полем), и
+        // это неизбежно: без объекта значение не вернуть. Но лишний объект
+        // лямбды убран.
         return when (kind) {
-            PrimitiveKind.BOOLEAN -> rs.getBoolean(idx)?.let { SqlValue.Bool(it) }
-            PrimitiveKind.BYTE -> rs.getByte(idx)?.let { SqlValue.Int8(it) }
-            PrimitiveKind.SHORT -> rs.getShort(idx)?.let { SqlValue.Int16(it) }
-            PrimitiveKind.INT -> rs.getInt(idx)?.let { SqlValue.Int32(it) }
-            PrimitiveKind.LONG -> rs.getLong(idx)?.let { SqlValue.Int64(it) }
-            PrimitiveKind.FLOAT -> rs.getFloat(idx)?.let { SqlValue.Float32(it) }
-            PrimitiveKind.DOUBLE -> rs.getDouble(idx)?.let { SqlValue.Float64(it) }
+            PrimitiveKind.BOOLEAN -> { val v = rs.getBoolean(idx); if (v == null) SqlValue.Null else SqlValue.Bool(v) }
+            PrimitiveKind.BYTE -> { val v = rs.getByte(idx); if (v == null) SqlValue.Null else SqlValue.Int8(v) }
+            PrimitiveKind.SHORT -> { val v = rs.getShort(idx); if (v == null) SqlValue.Null else SqlValue.Int16(v) }
+            PrimitiveKind.INT -> { val v = rs.getInt(idx); if (v == null) SqlValue.Null else SqlValue.Int32(v) }
+            PrimitiveKind.LONG -> { val v = rs.getLong(idx); if (v == null) SqlValue.Null else SqlValue.Int64(v) }
+            PrimitiveKind.FLOAT -> { val v = rs.getFloat(idx); if (v == null) SqlValue.Null else SqlValue.Float32(v) }
+            PrimitiveKind.DOUBLE -> { val v = rs.getDouble(idx); if (v == null) SqlValue.Null else SqlValue.Float64(v) }
             // Всё остальное — текстом: строки, время, UUID, enum.
-            else -> rs.getString(idx)?.let { SqlValue.Text(it) } ?: SqlValue.Null
+            else -> { val v = rs.getString(idx); if (v == null) SqlValue.Null else SqlValue.Text(v) }
         }
     }
 }
